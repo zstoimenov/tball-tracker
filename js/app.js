@@ -3,7 +3,7 @@ import {
   pathClear, batterLimit, total, forcedMoves, keepGoing, outLimit, playerNum, sheetRows,
 } from './model.js';
 import { renderGrid, renderSheet, drawCell } from './draw.js';
-import { ICON, esc, sheet, confirmSheet, toast, buzz, viewer } from './ui.js';
+import { ICON, esc, sheet, confirmSheet, toast, buzz, setBuzz, keepAwake, viewer } from './ui.js';
 import * as db from './storage.js';
 import { teamOptions, teamName, teamDefaultColor, fixtureOn, nextFixture } from './fixtures.js';
 
@@ -53,6 +53,10 @@ function save() {
 let tips = store.get('tball.tips', true);
 let learn = store.get('tball.learn', false); // show the sheet mark for each move
 let shortcuts = store.get('tball.shortcuts', true); // Game day guide / Sample game on home
+let awake = store.get('tball.awake', true); // keep the screen on during a game
+let vibrate = store.get('tball.vibrate', true); // vibrate on taps and saved plays
+setBuzz(vibrate);
+const gameView = () => ['score', 'sheet', 'finish'].includes(current);
 
 // Seed a realistic sample game on first run if no games exist yet so the user can test every screen immediately.
 // The sample game is kept out of backups, reminders and carried-over teams.
@@ -135,6 +139,7 @@ function go(view, arg, fromPop = false) {
   }
   ({ home: renderHome, intro: renderIntro, setup: renderSetup, score: renderScore, sheet: renderSheetTab, finish: renderFinish })[view](arg);
   window.scrollTo(0, 0);
+  keepAwake(() => awake && gameView());
 }
 
 window.addEventListener('popstate', (e) => {
@@ -151,6 +156,12 @@ window.addEventListener('popstate', (e) => {
     go('home', undefined, true);
   }
 });
+
+// Every button press gives a short vibration first; actions that save
+// something replace it with their own pattern.
+document.addEventListener('click', (e) => {
+  if (e.target.closest('button:not(:disabled), [role="button"], label.toggle')) buzz();
+}, true);
 
 // Click delegation: any element with data-action calls ACTIONS[name].
 const ACTIONS = {};
@@ -219,7 +230,7 @@ function gameCard(g) {
   const rb = total(s.teams[1].runs);
   const ca = safeColor(a.color, COLORS[0]);
   const cb = safeColor(b.color, COLORS[1]);
-  const status = s.over ? 'Final' : `Innings ${Math.min(currentInning(s) + 1, g.innings)}`;
+  const status = s.over ? 'Final' : `Innings ${g.timed ? currentInning(s) + 1 : Math.min(currentInning(s) + 1, g.innings)}`;
   return `
     <div class="game-card-wrap">
       <button class="game-card" data-action="open" data-id="${esc(g.id)}">
@@ -356,9 +367,11 @@ ACTIONS.homeMenu = async () => {
         <button class="menu-item" data-i="3">${ICON.sparkle}<span><b>Sample game</b><small>Open a live 2nd-innings demo</small></span></button>
         <button class="menu-item" data-i="4">${ICON.bulb}<span><b>${shortcuts ? 'Hide' : 'Show'} home shortcuts</b><small>Game day guide and Sample game buttons</small></span></button>
         ${learnItem(5)}
+        ${phoneItems(6)}
       </div>`,
-    actions: [{ value: 'backup' }, { value: 'restore' }, { value: 'presetTeam' }, { value: 'demo' }, { value: 'shortcuts' }, { value: 'learn' }],
+    actions: [{ value: 'backup' }, { value: 'restore' }, { value: 'presetTeam' }, { value: 'demo' }, { value: 'shortcuts' }, { value: 'learn' }, { value: 'awake' }, { value: 'vibrate' }],
   });
+  phoneToggle(v);
   if (v === 'learn') toggleLearn();
   if (v === 'demo') ACTIONS.loadDemo();
   if (v === 'shortcuts') { shortcuts = !shortcuts; store.set('tball.shortcuts', shortcuts); renderHome(); }
@@ -543,7 +556,9 @@ ACTIONS.new = ( startDate ) => {
     tab: 0,
     date: today,
     venue: '',
-    innings: last?.innings || 4,
+    // Timed by default: most games run to a clock, not a set number of innings.
+    timed: last?.timed ?? true,
+    innings: last && last.timed === false ? last.innings : 4,
     maxOuts: last?.maxOuts ?? 3,
     maxBatters: last?.maxBatters ?? 9,
     strikeouts: last?.strikeouts ?? true,
@@ -671,6 +686,7 @@ ACTIONS.editGame = () => {
     date: game.date,
     venue: game.venue,
     innings: game.innings,
+    timed: Boolean(game.timed),
     maxOuts: game.maxOuts,
     maxBatters: game.maxBatters,
     strikeouts: game.strikeouts ?? true,
@@ -792,6 +808,14 @@ function setupRules() {
   const played = d.editing ? Math.ceil(replay(game).half / 2) : 0;
   return `
     <p class="lead">How long is the game, and when does each innings end? Ask your coach if unsure; the first option suits most junior leagues.</p>
+    <h2 class="section">Game length</h2>
+    <div class="choices">
+      <button class="choice ${d.timed ? 'on' : ''}" data-action="timed" data-v="1">
+        <span class="radio"></span><span><b>Timed (e.g. 60 minutes)</b><small>No set number of innings. After each innings the app asks: play another, or finish.</small></span></button>
+      <button class="choice ${d.timed ? '' : 'on'}" data-action="timed" data-v="0">
+        <span class="radio"></span><span><b>Set number of innings</b><small>The game ends after the innings below. You can still add one at the end.</small></span></button>
+    </div>
+    ${d.timed ? '' : `
     <div class="card stepper-row">
       <div><b>Innings</b><small>Each team bats once per innings</small></div>
       <div class="num-stepper">
@@ -799,7 +823,7 @@ function setupRules() {
         <output>${d.innings}</output>
         <button class="icon-btn" data-action="innings" data-d="1" ${d.innings >= 12 ? 'disabled' : ''} aria-label="More">+</button>
       </div>
-    </div>
+    </div>`}
     <h2 class="section">Innings ends after</h2>
     <div class="choices">
       ${RULES.map((r) => `
@@ -1019,6 +1043,7 @@ ACTIONS.isHere = (el) => {
   renderSetup();
 };
 ACTIONS.innings = (el) => { draft.innings += +el.dataset.d; renderSetup(); };
+ACTIONS.timed = (el) => { draft.timed = el.dataset.v === '1'; renderSetup(); };
 ACTIONS.strikeouts = (el) => { draft.strikeouts = el.checked; };
 ACTIONS.preset = (el) => {
   draft.preset = el.dataset.k;
@@ -1050,7 +1075,9 @@ ACTIONS.setupNext = () => {
   const opts = {
     date: d.date,
     venue: d.venue.trim(),
-    innings: d.innings,
+    // A timed game starts with 4 columns and adds more as it goes.
+    innings: d.timed && !d.editing ? 4 : d.innings,
+    timed: d.timed,
     maxOuts: d.maxOuts,
     maxBatters: d.maxBatters,
     strikeouts: d.strikeouts,
@@ -1141,8 +1168,9 @@ function commitPlay(evs, msg) {
   upNext = null;
   outPick = false;
   lastCommit = Date.now();
-  buzz();
+  game.started ||= Date.now();
   renderScore();
+  buzz(state.over || phase() === 'inningsOver' ? 'end' : 'rec');
   // Say what was saved, right away, while the play is still fresh.
   if (msg) {
     const html = before ? learnList(before, state) : '';
@@ -1307,6 +1335,8 @@ function playProblem(rows) {
   const outs = state.outs + playOuts();
   const max = outLimit(game, state);
   if (max > 0 && outs > max) return `That's ${outs} outs. The innings ends at ${max}.`;
+  const dead = lastOutProblem();
+  if (dead) return dead;
   const live = rows.filter((w) => w.dest !== OUT);
   for (let i = 0; i < live.length; i++) {
     for (let j = i + 1; j < live.length; j++) {
@@ -1332,15 +1362,36 @@ const outBases = (w) => {
 };
 const outText = (b) => (b === 4 ? 'home' : BASE[b]);
 
-// Allowed, but worth a second look: runs on the play that ends the innings.
-function playWarning() {
+// Runs on the play that makes the last out. Standard rule: none count if
+// that out is the batter before reaching 1st or a force out; if a runner
+// is tagged out, runners who crossed home before the tag count.
+// Returns {kind: 'none'|'tag'|'mixed', runs, nth} or null.
+function lastOutRuns() {
   const max = outLimit(game, state);
   if (!(max > 0 && state.outs + playOuts() === max)) return null;
   const bt = battingTeam(state);
   const runs = pending.rows.filter((w) => w.dest === 4).map((w) => shortName(bt, w.p));
   if (!runs.length) return null;
-  const nth = ['', '1st', '2nd', '3rd'][max] || `${max}th`;
-  return `Did ${runs.join(' and ')} score before the ${nth} out? If not, change ${runs.length > 1 ? 'their rows' : 'their row'}.`;
+  // Each out on the play: does it stop runs (batter before 1st, or a runner
+  // out at the base the batter forced them to)?
+  const outs = pending.rows.filter((w) => w.dest === OUT).map((w) => !w.batter && w.outAt === w.min && w.min > w.from);
+  if (typeof pending.r !== 'number') outs.push(true);
+  const dead = outs.filter(Boolean).length;
+  const kind = dead === outs.length ? 'none' : dead ? 'mixed' : 'tag';
+  return { kind, runs, nth: ['', '1st', '2nd', '3rd'][max] || `${max}th` };
+}
+function lastOutProblem() {
+  const x = lastOutRuns();
+  if (x?.kind !== 'none') return null;
+  const how = typeof pending.r !== 'number' ? 'the batter, out before reaching 1st' : 'a force out';
+  return `No run counts: the ${x.nth} out is ${how}. Set ${x.runs.join(' and ')} to where they stopped.`;
+}
+// Allowed, but worth a second look: runs on the play that ends the innings.
+function playWarning() {
+  const x = lastOutRuns();
+  if (!x || x.kind === 'none') return null;
+  const which = x.kind === 'tag' ? 'the tag' : `the ${x.nth} out (none count if it was a force out or the batter before 1st)`;
+  return `Did ${x.runs.join(' and ')} cross home before ${which}? If not, change ${x.runs.length > 1 ? 'their rows' : 'their row'}.`;
 }
 
 function playSummary() {
@@ -1408,7 +1459,7 @@ function hero(bt) {
       <div class="sb-strip">
         <span class="sb-inn">Innings runs <b>${state.teams[bt].runs[currentInning(state)] || 0}</b>${plus ? `<em>+${plus}</em>` : ''}</span>
         <span class="sb-outs">Outs <span class="out-dots">${dots}</span>${game.maxOuts && !state.outsOn ? '<em class="sb-off">no limit</em>' : ''}</span>
-        <span>Batted <b>${state.batters}</b>/${limit}${game.maxBatters && !state.batsOn ? '<em class="sb-off">all bat</em>' : ''}</span>
+        <span class="sb-bats ${limit && state.batters >= limit ? 'full' : limit && state.batters === limit - 1 ? 'near' : ''}">Batted <b>${state.batters}</b>/${limit}${game.maxBatters && !state.batsOn ? '<em class="sb-off">all bat</em>' : ''}</span>
         ${game.events.length === 0 ? `<button class="sb-swap-btn" data-action="swapInGame" title="Swap which team bats first">${ICON.swap}<span>Swap batting team</span></button>` : ''}
       </div>`}
     </section>`;
@@ -1614,16 +1665,25 @@ function panel(ph, bt) {
   }
   if (ph === 'inningsOver') {
     const reason = halfDone(game, state);
-    const lastHalf = state.half + 1 >= game.innings * 2;
+    // A timed game asks after each full innings whether to play on.
+    const ask = game.timed && bt === 1;
+    const lastHalf = !game.timed && state.half + 1 >= game.innings * 2;
     const nt = 1 - bt;
+    const n = currentInning(state) + 1;
     return `
       <section class="panel alert">
         ${ICON.whistle}
         <div class="panel-head"><small>${esc(reason)}</small><h2>Innings over</h2></div>
         <p>Check with the umpire before you move on. ${esc(game.teams[bt].name)} scored <b>${state.teams[bt].runs[currentInning(state)] || 0}</b> this innings.</p>
+        ${keepGoingChoices(bt)}
         ${inningsSummary(bt)}
-        ${keepGoingButton()}
-        <button class="btn primary big" data-action="endHalf">${lastHalf ? 'Finish the game' : `${esc(game.teams[nt].name)} bat next`} ${ICON.chevron}</button>
+        ${ask ? `
+        <p class="ask-more"><b>Innings ${n} done.</b> Is there time for another, or is the game over?</p>
+        <div class="kg-row">
+          <button class="btn primary big grow" data-action="nextInnings">Play innings ${n + 1}</button>
+          <button class="btn ghost big grow" data-action="finishGame">Finish the game</button>
+        </div>` : `
+        <button class="btn primary big" data-action="endHalf">${lastHalf ? 'Finish the game' : `${esc(game.teams[nt].name)} bat next`} ${ICON.chevron}</button>`}
         <div class="alt-row">
           <button class="btn ghost grow" data-action="undo">${ICON.undo} Undo last play</button>
           ${lastHalf ? `<button class="btn ghost grow" data-action="extraInnings">Play another innings</button>` : ''}
@@ -1690,6 +1750,8 @@ function confirmBar() {
     </nav>`;
 }
 
+const inningsTitle = () => `Innings ${currentInning(state) + 1}${game.timed ? '' : ` of ${game.innings}`}`;
+
 function renderScore() {
   learnBoxes = [];
   state = replay(game);
@@ -1701,7 +1763,7 @@ function renderScore() {
     <div class="score-screen phase-${ph}">
       ${topBar({
         back: 'home',
-        title: state.over ? 'Game over' : `Innings ${currentInning(state) + 1} of ${game.innings}`,
+        title: state.over ? 'Game over' : inningsTitle(),
         sub: lastPlay(),
         right: `${redoStack.length ? `<button class="undo-btn" data-action="redo" aria-label="Redo play">${ICON.redo}<span>Redo</span></button>` : ''}<button class="undo-btn" data-action="undo" ${game.events.length || pending ? '' : 'disabled'} aria-label="Undo last play">${ICON.undo}<span>Undo</span></button><button class="icon-btn" data-action="menu" aria-label="More">${ICON.more}</button>`,
       })}
@@ -1744,7 +1806,7 @@ function renderSheetTab() {
   state = replay(game);
   const bt = battingTeam(state);
   app.innerHTML = `
-    ${topBar({ back: 'home', title: 'Scoresheet', sub: state.over ? 'Final' : `Innings ${currentInning(state) + 1} of ${game.innings}`, right: helpBtn })}
+    ${topBar({ back: 'home', title: 'Scoresheet', sub: state.over ? 'Final' : inningsTitle(), right: helpBtn })}
     <main class="sheet-view">
       <div class="segmented">${game.teams.map((t, i) => `<button class="${i === gridTeam ? 'on' : ''}" data-action="gridTeam" data-t="${i}" style="--team:${safeColor(t.color, COLORS[i])}"><i></i><span class="seg-name">${esc(t.name)}</span><small>${total(state.teams[i].runs)}</small></button>`).join('')}</div>
       <button class="sheet-wrap zoomable" id="grid-wrap" data-action="zoomGrid" aria-label="Open sheet full screen"><canvas id="grid"></canvas></button>
@@ -1780,22 +1842,51 @@ ACTIONS.tabSheet = () => {
 };
 
 ACTIONS.home = () => go('home');
-ACTIONS.bat = (el) => {
+ACTIONS.bat = async (el) => {
   if (tooSoon()) return;
   const r = /\d/.test(el.dataset.r) ? +el.dataset.r : el.dataset.r;
   const bt = battingTeam(state);
   const name = shortName(bt, batterUp(bt));
   const label = typeof r === 'number' ? (r === 4 ? 'home run' : `safe on ${BASE[r]}`) : OUTS.find((o) => o.r === r).label.toLowerCase();
+  // Tagged out with runners on: the out may have been a runner's, with the
+  // batter safe. Then it is the batter safe on 1st with that runner out.
+  if (r === 'T' && anyRunners()) {
+    const who = await whoWasOut(bt);
+    if (who == null) return;
+    if (who !== 'batter') {
+      selected = null;
+      startPlay(1);
+      const w = pending.rows.find((x) => x.p === who);
+      w.pick = OUT;
+      settle();
+      return renderScore();
+    }
+  }
   // Runners only need placing if the ball was in play, someone is on base,
-  // and the play didn't make the last out.
+  // and the play didn't make the last out: when the batter makes the last
+  // out no run can count, so where runners got to doesn't matter.
   // A catch is in the list too: a runner caught off base can be put out.
   const lastOut = typeof r !== 'number' && outLimit(game, state) > 0 && state.outs + 1 >= outLimit(game, state);
   if (r === 'K' || lastOut || !anyRunners()) return commit(batEvent(r), `${name} ${label}`);
   selected = null;
   startPlay(r);
-  buzz(6);
   renderScore();
 };
+// Asks whether the batter or a runner was tagged out. Resolves with
+// 'batter', a runner's player index, or null if dismissed.
+function whoWasOut(bt) {
+  const people = [['batter', batterUp(bt), 'Batter, beaten to the base']];
+  for (let b = 3; b >= 1; b--) {
+    const p = state.runners[b];
+    if (p != null) people.push([p, p, `Runner on ${BASE[b]}, batter safe`]);
+  }
+  return sheet({
+    title: 'Who was out?',
+    body: `<div class="menu-list">${people.map(([, p, note], i) => `
+      <button class="menu-item" data-i="${i}"><span class="num-badge sm" style="--team:${safeColor(game.teams[bt].color, COLORS[bt])}">${num(bt, p)}</span><span><b>${esc(playerName(bt, p))}</b><small>${note}</small></span></button>`).join('')}</div>`,
+    actions: people.map(([v]) => ({ value: v })),
+  });
+}
 ACTIONS.dest = (el) => {
   pending.rows[+el.dataset.i].pick = +el.dataset.to;
   settle();
@@ -1858,25 +1949,57 @@ function setRules(to) {
   if (msg) commit({ t: 'rule', bats: to.bats, outs: to.outs }, msg);
 }
 
-// Innings over mid-lineup: switch off the limit(s) that stopped it so the
-// rest of the lineup bats. Asks first before outs stop counting.
-function keepGoingButton() {
+// Innings over mid-lineup: the umpire may let play go on. Either one more
+// batter/out this innings (a counting mix-up), or the limit(s) off for the
+// rest of the game (e.g. new teams). Both ask first, naming who bats next,
+// so a stray tap can't add a batter.
+function keepGoingChoices(bt) {
   const k = keepGoing(game, state);
   if (!k) return '';
   const n = ruleNames();
-  const what = k.outs && k.bats ? `the ${n.outs} and ${n.bats}s` : `the ${k.outs ? n.outs : n.bats}`;
-  return `<button class="btn safe big keep-going" data-action="keepGoing"><span>Keep going</span><small>Turn off ${what} for the rest of the game</small></button>`;
+  const one = k.bats && k.outs ? 'One more batter and out' : k.bats ? 'One more batter' : 'One more out';
+  const what = k.outs && k.bats ? `the ${n.outs} and ${n.bats}` : `the ${k.outs ? n.outs : n.bats}`;
+  return `
+    <div class="keep-going">
+      <p><b>Umpire says play on?</b> Only if the umpire says so. Next up: ${esc(playerName(bt, batterUp(bt)))}.</p>
+      <div class="kg-row">
+        <button class="btn ghost kg" data-action="keepGoing" data-scope="one"><span>${one}</span><small>This innings only, e.g. a counting mix-up</small></button>
+        <button class="btn ghost kg" data-action="keepGoing" data-scope="rest"><span>Everyone bats</span><small>Turns off ${what} for the rest of the game</small></button>
+      </div>
+    </div>`;
 }
-ACTIONS.keepGoing = async () => {
+ACTIONS.keepGoing = async (el) => {
   if (tooSoon()) return;
   const k = keepGoing(game, state);
   if (!k) return;
-  if (k.outs && !await confirmSheet('Turn off the out limit?',
-    'This innings carries on, and outs won\'t end any innings for the rest of the game. Outs are still marked on the sheet. Turn it back on any time in Game options.', 'Keep going')) return;
+  const bt = battingTeam(state);
+  const who = playerName(bt, batterUp(bt));
+  if (el.dataset.scope === 'one') {
+    const lim = [k.bats ? `${state.batters + 1} batters` : '', k.outs ? `${outLimit(game, state) + 1} outs` : ''].filter(Boolean).join(' and ');
+    const why = halfDone(game, state);
+    if (!await confirmSheet(`Let ${who} bat?`,
+      `${why[0].toUpperCase() + why.slice(1)} so far. This innings goes on to ${lim}; next innings the usual limit is back. Only do this if the umpire says so.`, 'Yes, play on')) return;
+    return commit({ t: 'more', bats: k.bats ? 1 : 0, outs: k.outs ? 1 : 0 }, `one more ${k.bats ? 'batter' : 'out'} this innings`);
+  }
+  if (!await confirmSheet('Everyone bats for the rest of the game?',
+    `${k.outs ? "Outs won't end any innings; they are still marked on the sheet. " : ''}${who} bats next. Turn it back on any time in Game options.`, 'Everyone bats')) return;
   const to = rulesNow();
   if (k.outs) to.outs = false;
   if (k.bats) to.bats = false;
   setRules(to);
+};
+// Timed game, after a full innings: play on (adding a column when needed)
+// or finish, dropping any blank columns from the sheet.
+ACTIONS.nextInnings = () => {
+  if (tooSoon()) return;
+  if (state.half + 1 >= game.innings * 2) { game.innings++; game.signature = null; }
+  commit({ t: 'end' }, `innings ${currentInning(state) + 2} next`);
+};
+ACTIONS.finishGame = () => {
+  if (tooSoon()) return;
+  game.innings = currentInning(state) + 1;
+  game.signature = null;
+  commit({ t: 'end' }, 'game finished');
 };
 // Extra innings: raise the planned count, then carry on as normal.
 ACTIONS.extraInnings = () => {
@@ -2219,6 +2342,7 @@ ACTIONS.menu = async () => {
       `<button class="menu-item" data-i="6">${ICON.shield}<span><b>Preset my team</b><small>${own ? `${esc(own)} · auto-fills opponent, colours &amp; venue` : 'Set your team on this device'}</small></span></button>` +
       `<button class="menu-item" data-i="4">${ICON.help}<span><b>Help</b><small>Game day guide, rules and symbols</small></span></button>` +
       learnItem(9) +
+      phoneItems(10) +
       (state.over ? '' : `<button class="menu-item" data-i="5">${ICON.sheet}<span><b>Lineup</b><small>Who is batting, late arrival, player left, order</small></span></button>`) +
       `<button class="menu-item" data-i="0">${ICON.edit}<span><b>Edit game</b><small>Names, innings, rules</small></span></button>` +
       (state.over || !game.maxOuts ? '' : `<button class="menu-item" data-i="8">${ICON.whistle}<span><b>${ruleNames().outs}: ${state.outsOn ? 'On' : 'Off'}</b><small>Tap to turn ${state.outsOn ? 'off' : 'on'} now, until you change it</small></span></button>`) +
@@ -2226,8 +2350,9 @@ ACTIONS.menu = async () => {
       (state.over ? '' : `<button class="menu-item" data-i="1">${ICON.flag}<span><b>End innings now</b><small>Before the limit is reached</small></span></button>`) +
       (state.over ? '' : `<button class="menu-item" data-i="2">${ICON.whistle}<span><b>End game now</b><small>E.g. time ran out</small></span></button>`) +
       `<button class="menu-item danger" data-i="3">${ICON.trash}<span><b>Delete game</b></span></button></div>`,
-    actions: [{ value: 'edit' }, { value: 'endHalf' }, { value: 'over' }, { value: 'delete' }, { value: 'help' }, { value: 'lineup' }, { value: 'presetTeam' }, { value: 'allBat' }, { value: 'noOuts' }, { value: 'learn' }],
+    actions: [{ value: 'edit' }, { value: 'endHalf' }, { value: 'over' }, { value: 'delete' }, { value: 'help' }, { value: 'lineup' }, { value: 'presetTeam' }, { value: 'allBat' }, { value: 'noOuts' }, { value: 'learn' }, { value: 'awake' }, { value: 'vibrate' }],
   });
+  phoneToggle(v);
   if (v === 'learn') toggleLearn();
   if (v === 'allBat') setRules({ ...rulesNow(), bats: !state.batsOn });
   if (v === 'noOuts') setRules({ ...rulesNow(), outs: !state.outsOn });
@@ -2235,7 +2360,17 @@ ACTIONS.menu = async () => {
   if (v === 'help') ACTIONS.help();
   if (v === 'lineup') ACTIONS.lineup();
   if (v === 'edit') ACTIONS.editGame();
-  if (v === 'endHalf' && await confirmSheet('End this innings?', "The limit hasn't been reached yet. The other team will bat next.", 'End innings'))
+  if (v === 'endHalf' && game.timed && battingTeam(state) === 1) {
+    // Timed game: ending a full innings asks whether to play on.
+    const n = currentInning(state) + 1;
+    const to = await sheet({
+      title: `End innings ${n}?`,
+      body: '<p class="sheet-text">The limit hasn\'t been reached yet. Is there time for another innings, or is the game over?</p>',
+      actions: [{ label: 'Finish the game', kind: 'ghost', value: 'fin' }, { label: `Play innings ${n + 1}`, kind: 'primary', value: 'next' }],
+    });
+    if (to === 'next') ACTIONS.nextInnings();
+    if (to === 'fin') ACTIONS.finishGame();
+  } else if (v === 'endHalf' && await confirmSheet('End this innings?', "The limit hasn't been reached yet. The other team will bat next.", 'End innings'))
     ACTIONS.endHalf();
   if (v === 'over' && await confirmSheet('End the game?', 'Innings not played are left blank on the sheet.', 'End game'))
     commit({ t: 'over' }, 'game ended');
@@ -2247,6 +2382,28 @@ ACTIONS.menu = async () => {
     go('home');
   }
 };
+
+// ---------- phone settings ----------
+// Menu items for the screen and vibration switches; `i` is the index of the
+// first of the two in the menu's actions.
+const phoneItems = (i) =>
+  `<button class="menu-item" data-i="${i}">${ICON.bulb}<span><b>Keep screen on: ${awake ? 'On' : 'Off'}</b><small>Stops the phone dimming or locking during a game</small></span></button>` +
+  `<button class="menu-item" data-i="${i + 1}">${ICON.bolt}<span><b>Vibration: ${vibrate ? 'On' : 'Off'}</b><small>A buzz on every tap, a double buzz when a play is saved</small></span></button>`;
+function phoneToggle(v) {
+  if (v === 'awake') {
+    awake = !awake;
+    store.set('tball.awake', awake);
+    keepAwake(() => awake && gameView());
+    toast(`Keep screen on: ${awake ? 'On' : 'Off'}`);
+  }
+  if (v === 'vibrate') {
+    vibrate = !vibrate;
+    store.set('tball.vibrate', vibrate);
+    setBuzz(vibrate);
+    buzz();
+    toast(`Vibration: ${vibrate ? 'On' : 'Off'}`);
+  }
+}
 
 // ---------- learn the symbols ----------
 // Optional layer while scoring: each move shows the player's sheet box with
@@ -2358,7 +2515,9 @@ ACTIONS.help = () =>
           <h5>End of innings and game</h5>
           <ul>
             <li>At "Innings over", check who scored and who was out with the umpire, then swap teams.</li>
-            <li>Game going longer? Tap <b>Play another innings</b> at the end.</li>
+            <li>Timed game (the default)? After each innings, tap <b>Play innings 2, 3…</b> or <b>Finish the game</b> when time is up.</li>
+            <li>Set number of innings and the game goes longer? Tap <b>Play another innings</b> at the end.</li>
+            <li>Umpire lets play go on after the limit? Use <b>One more batter</b> (this innings only) or <b>Everyone bats</b> (rest of the game) at the top of Innings over.</li>
             <li>At the end, the umpire signs on the phone, then <b>Share</b> the sheet.</li>
           </ul>
         </div>
@@ -2369,6 +2528,8 @@ ACTIONS.help = () =>
           <li>A player who gets all the way round to home scores a <b>run</b>. Most runs wins.</li>
           <li>The batter is <b>out</b> if the ball is caught in the air, or a fielder beats them to the base. In leagues with strikeouts, also after 3 misses (turn this on or off in <b>Edit game</b>).</li>
           <li>The innings ends after the limit set for the game (often 3 outs or 9 batters). Tell the umpire when that happens.</li>
+          <li>A runner can be the out instead of the batter: tap <b>Tagged out</b>, then pick who was out.</li>
+          <li>Runs on the play that makes the 3rd out: none count if that out is the batter before reaching 1st or a force out. If a runner is tagged out, runners who crossed home before the tag count.</li>
         </ul>
         <h4>Scoring in this app</h4>
         <ul>

@@ -43,7 +43,17 @@ through the phone's share sheet.
   (asking first for outs). The scoreboard shows "no limit" / "all bat" while
   a limit is off, and Game options switches either limit on or off at any
   time. Every change is undoable; outs are still marked.
-- "Play another innings" at the end, so the length needn't be fixed up front.
+- Timed games (default): no set number of innings; after each full innings
+  the app asks "Play innings N+1" or "Finish the game". A set number of
+  innings is still an option, with "Play another innings" at the end.
+- Innings over offers "One more batter" (this innings only, e.g. a counting
+  mix-up) or "Everyone bats" (rest of the game). Both confirm first, naming
+  who bats next. The Batted counter turns amber one before the limit, red at it.
+- Tagged out with runners on base asks who was out, so a runner can be the
+  out with the batter safe. Standard 3rd-out rule: no runs when the 3rd out is
+  the batter before 1st or a force out; on a tag, runs before it count.
+- Keeps the screen on during a game and vibrates on taps (double buzz when a
+  play is saved, long buzz when an innings ends). Both switch off in ⋯.
 - Three tabs: Score, Sheet (the paper sheet, fitted to the phone width) and Share.
 - "Innings over, tell the umpire" prompts at the configured limit.
 

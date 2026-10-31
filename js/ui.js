@@ -42,7 +42,36 @@ export const ICON = {
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESC[c]);
 
-export const buzz = (ms = 12) => { try { navigator.vibrate?.(ms); } catch { /* unsupported */ } };
+// Vibration. Short pulses are hard to feel on many phones, so a tap is at
+// least 20 ms; patterns: 'rec' play recorded, 'end' innings over.
+const BUZZ = { tap: 20, rec: [30, 70, 30], end: [180, 90, 180] };
+let buzzOn = true;
+export const setBuzz = (on) => { buzzOn = on; };
+export const buzz = (ms = 'tap') => {
+  if (!buzzOn) return;
+  const p = BUZZ[ms] ?? Math.max(ms, BUZZ.tap);
+  try { navigator.vibrate?.(p); } catch { /* unsupported */ }
+};
+
+// Keeps the screen on while `want()` is true and the app is in view. The
+// phone drops the lock whenever the app is hidden, so it is asked for again
+// on return.
+let lock = null;
+let wantAwake = () => false;
+export async function keepAwake(want = wantAwake) {
+  wantAwake = want;
+  const on = want() && document.visibilityState === 'visible';
+  if (on && !lock && navigator.wakeLock) {
+    try {
+      lock = await navigator.wakeLock.request('screen');
+      lock.addEventListener('release', () => { lock = null; });
+    } catch { /* denied or unsupported */ }
+  } else if (!on && lock) {
+    lock.release().catch(() => {});
+    lock = null;
+  }
+}
+document.addEventListener('visibilitychange', () => keepAwake());
 
 // Bottom sheet. Resolves with the chosen action's value, or null if dismissed.
 export function sheet({ title, body = '', actions = [], onOpen }) {

@@ -16,6 +16,8 @@
 //   {t:'rule', bats, outs}      in-game rule change, kept until changed again:
 //                               bats/outs false switch off the batter/out
 //                               limit (older builds: allBat, noOuts)
+//   {t:'more', bats, outs}      this half only: raise the batter/out limit by
+//                               that many (umpire lets play go on)
 //   {t:'allbat'}                older builds: whole lineup bats this half only
 //   {t:'end'}                   end of the half innings
 //   {t:'over'}                  game ended early
@@ -32,7 +34,9 @@ export function newGame(opts) {
     updated: Date.now(),
     date: opts.date,
     venue: opts.venue || '',
-    innings: opts.innings,
+    innings: opts.innings, // innings columns; a timed game adds more as it goes
+    timed: Boolean(opts.timed), // no set length: asked after each innings whether to play on
+    started: null, // time of the first play (internal)
     maxOuts: opts.maxOuts,
     maxBatters: opts.maxBatters,
     strikeouts: opts.strikeouts !== false,
@@ -55,7 +59,7 @@ export function newGame(opts) {
 export function batterLimit(game, team, s) {
   const n = s ? s.teams[team].order.length : game.teams[team].players.length;
   if (s && (!s.batsOn || s.halfAllBat)) return n;
-  return game.maxBatters > 0 ? Math.min(game.maxBatters, n) : n;
+  return game.maxBatters > 0 ? Math.min(game.maxBatters + (s ? s.moreBats : 0), n) : n;
 }
 
 export function replay(game) {
@@ -81,6 +85,8 @@ export function replay(game) {
     batsOn: true, // batter limit applies (switched in game)
     outsOn: true, // out limit applies (switched in game)
     halfAllBat: false, // older builds: batter limit lifted for this half
+    moreBats: 0, // extra batters allowed this half only
+    moreOuts: 0, // extra outs allowed this half only
     runners: [null, null, null, null], // index 1..3 -> player index
     over: false,
   };
@@ -202,6 +208,9 @@ function apply(game, s, ev) {
       s.batsOn = ev.bats !== false;
       s.outsOn = ev.outs !== false;
     }
+  } else if (ev.t === 'more') {
+    s.moreBats += ev.bats || 0;
+    s.moreOuts += ev.outs || 0;
   } else if (ev.t === 'allbat') {
     s.halfAllBat = true;
   } else if (ev.t === 'end') {
@@ -211,6 +220,8 @@ function apply(game, s, ev) {
     s.outs = 0;
     s.batters = 0;
     s.halfAllBat = false;
+    s.moreBats = 0;
+    s.moreOuts = 0;
     s.runners = [null, null, null, null];
     if (s.half === 2) for (const O of s.teams) O.order1 ||= [...O.order];
     if (s.half >= game.innings * 2) s.over = true;
@@ -221,7 +232,7 @@ function apply(game, s, ev) {
 }
 
 // Outs that end a half; 0 means no limit.
-export const outLimit = (game, s) => (s && !s.outsOn ? 0 : game.maxOuts);
+export const outLimit = (game, s) => (!s ? game.maxOuts : !s.outsOn || !game.maxOuts ? 0 : game.maxOuts + s.moreOuts);
 
 // Why the current half should end, or null.
 export function halfDone(game, s) {
